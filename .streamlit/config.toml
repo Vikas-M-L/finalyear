@@ -1,6 +1,14 @@
 [theme]
-primaryColor="#6C63FF"
-backgroundColor="#0E1117"
-secondaryBackgroundColor="#1E1E2E"
-textColor="#FFFFFF"
-font="sans serif"
+primaryColor = "#6C63FF"
+backgroundColor = "#0A0D14"
+secondaryBackgroundColor = "#141824"
+textColor = "#F3F4F6"
+font = "sans serif"
+
+[client]
+showErrorDetails = true
+
+[server]
+headless = true
+enableCORS = false
+enableXsrfProtection = false
