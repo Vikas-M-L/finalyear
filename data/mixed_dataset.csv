@@ -1,0 +1,11 @@
+prompt,image_path
+a realistic photo of a cat sitting,data/real/real_0.jpg
+a realistic photo of people in a room,data/real/real_1.jpg
+a realistic photo of a car on the road,data/real/real_2.jpg
+a realistic photo of a dog playing,data/real/real_3.jpg
+a realistic photo of a person standing,data/real/real_4.jpg
+a realistic photo of a human face,data/generated/gen_0.jpg
+a person standing outdoors in natural lighting,data/generated/gen_1.jpg
+a dog sitting on grass in daylight,data/generated/gen_2.jpg
+a car parked on a city street,data/generated/gen_3.jpg
+a child playing in a park,data/generated/gen_4.jpg

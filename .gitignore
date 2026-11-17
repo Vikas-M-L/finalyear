@@ -1,0 +1,80 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# PyInstaller / PyOxidizer
+*.manifest
+*.spec
+
+# Virtual Environments
+venv/
+env/
+ENV/
+.venv/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# PyTorch & HuggingFace
+checkpoints/
+models/*.pt
+models/*.pth
+models/*.bin
+models/*.onnx
+
+# Data & Large Archives
+*.zip
+*.tar.gz
+*.tar
+data/val2017/
+data/images/
+data/real/
+data/generated/
+data/real_images/
+.~lock.*
+
+# Keep CSVs, finger_test, and stats in git
+!data/*.csv
+!data/*.npz
+!data/finger_test/
+
+# Outputs
+outputs/clean_images/*
+outputs/hallucinated_images/*
+outputs/reports/*.csv
+!.gitkeep
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# OS files
+.DS_Store
+Thumbs.db

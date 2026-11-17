@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hall_v3"
+version = "3.0.0"
+description = "Automated Evaluation of Synthetically Generated Images for Realism and Prompt Adherence (SRIB-PRISM CITB_25TS14)"
+authors = [{ name = "Research Team" }]
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "torch>=2.0.0",
+    "torchvision>=0.15.0",
+    "transformers>=4.30.0",
+    "open_clip_torch>=2.20.0",
+    "pillow>=9.5.0",
+    "opencv-python>=4.8.0",
+    "mediapipe>=0.10.9",
+    "spacy>=3.5.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "pandas>=2.0.0",
+    "scikit-learn>=1.2.0",
+    "streamlit>=1.24.0",
+    "pyyaml>=6.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
