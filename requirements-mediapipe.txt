@@ -1,0 +1,8 @@
+# Compatible add-on for the project's Python 3.11 environment.
+# Use .venv/Scripts/python.exe -m pip install -r requirements-mediapipe.txt
+mediapipe==0.10.21
+opencv-contrib-python==4.11.0.86
+protobuf>=4.25.3,<5
+numpy>=1.24.0,<2
+jax==0.4.30
+jaxlib==0.4.30

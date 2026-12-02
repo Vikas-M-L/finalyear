@@ -30,7 +30,7 @@ def generate_caption(
     try:
         inputs = processor(image, return_tensors="pt").to(device)
 
-        with torch.no_grad():
+        with torch.inference_mode():
             output = model.generate(**inputs, max_new_tokens=max_new_tokens)
 
         caption = processor.decode(output[0], skip_special_tokens=True)

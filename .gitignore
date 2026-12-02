@@ -63,6 +63,7 @@ data/real_images/
 # Outputs
 outputs/clean_images/*
 outputs/hallucinated_images/*
+outputs/review_images/*
 outputs/reports/*.csv
 !.gitkeep
 

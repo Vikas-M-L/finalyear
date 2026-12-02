@@ -1,16 +1,22 @@
 import os
+import hashlib
+import json
 import shutil
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from io import BytesIO
+from html import escape
+from typing import Any, Callable, Dict, List, Optional, Union
 import pandas as pd
 from PIL import Image
 import streamlit as st
 
 from src.config import load_config, resolve_image_path
-from src.evaluation.evaluator import evaluate_sample
+from src.inspector_examples import InspectorExample, get_inspector_examples
+from src.evaluation.evaluator import EVALUATION_VERSION, evaluate_sample
 from src.evaluation.realism import compute_fcd_for_generated
 from src.reports.report_generator import generate_report, compute_summary_statistics, export_report_to_csv
+from src.reports.assessment import hallucination_assessment
 from src.reports.charts import (
     create_gauge_chart,
     create_radar_chart,
@@ -18,7 +24,7 @@ from src.reports.charts import (
     create_scatter_plot,
     create_penalty_breakdown_chart,
 )
-from src.vision.model_loader import get_device
+from src.vision.model_loader import get_device, get_model_status
 
 # -----------------------------------------------------------------------------
 # 1. STREAMLIT PAGE SETUP & CUSTOM CSS STYLING
@@ -230,15 +236,50 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # -----------------------------------------------------------------------------
 # 2. CACHED EVALUATION ENGINE
 # -----------------------------------------------------------------------------
-@st.cache_data(show_spinner=False)
-def cached_evaluate(prompt: str, image_path: str, include_anatomy: bool = True) -> Dict[str, Any]:
-    """Caches evaluation result for identical prompt + image path combinations."""
+def evaluation_key(prompt: str, image_input: Union[str, bytes], include_anatomy: bool, include_grounding: bool = False):
+    if isinstance(image_input, bytes):
+        fingerprint = hashlib.sha256(image_input).hexdigest()
+    else:
+        resolved = resolve_image_path(image_input)
+        try:
+            metadata = os.stat(resolved)
+            fingerprint = (resolved, metadata.st_mtime_ns, metadata.st_size)
+        except OSError:
+            fingerprint = resolved
+    return (EVALUATION_VERSION, prompt, fingerprint, include_anatomy, include_grounding)
+
+
+def cached_evaluate(
+    prompt: str, image_input: Union[str, bytes], include_anatomy: bool = True,
+    _progress_callback: Optional[Callable[[str], None]] = None,
+    include_grounding: bool = False,
+) -> Dict[str, Any]:
+    """Reuse results for identical prompts, uploaded image bytes, and settings."""
+    key = evaluation_key(prompt, image_input, include_anatomy, include_grounding)
+    # Keep UI progress outside Streamlit's cached-message replay mechanism.
+    cache = st.session_state.setdefault("evaluation_cache", {})
+    if key in cache:
+        result = cache.pop(key)
+        cache[key] = result
+        return {**result, "cache_hit": True}
     try:
-        return evaluate_sample(prompt, image_path, include_anatomy=include_anatomy)
+        image = image_input
+        if isinstance(image_input, bytes):
+            with Image.open(BytesIO(image_input)) as source:
+                image = source.convert("RGB")
+        options = {"include_anatomy": include_anatomy, "progress_callback": _progress_callback}
+        if include_grounding:
+            options["include_grounding"] = True
+        result = evaluate_sample(prompt, image, **options)
+        result["cache_hit"] = False
+        cache[key] = result
+        if len(cache) > 128:
+            cache.pop(next(iter(cache)))
+        return result
     except Exception as e:
         return {
             "prompt": prompt,
-            "image_path": image_path,
+            "image_path": image_input if isinstance(image_input, str) else "uploaded_image",
             "error": str(e),
             "caption": "Evaluation fallback",
             "clip_score": 0.0,
@@ -256,6 +297,75 @@ def cached_evaluate(prompt: str, image_path: str, include_anatomy: bool = True) 
             "precision": 0.0,
             "recall": 0.0,
         }
+
+
+def show_evaluation_warnings(results):
+    messages = set()
+    for result in results:
+        error = result.get("error")
+        if isinstance(error, str) and error:
+            st.error(error)
+        warnings = result.get("warnings", [])
+        if isinstance(warnings, (list, tuple)):
+            messages.update(message for message in warnings if isinstance(message, str) and message)
+    for message in sorted(messages):
+        st.warning(message)
+
+
+def select_inspector_example(example: InspectorExample):
+    """Load both inputs and reset the uploader before widgets render again."""
+    st.session_state["single_prompt"] = example.prompt
+    st.session_state["_single_prompt_widget"] = example.prompt
+    st.session_state["single_image_path"] = str(example.image_path)
+    st.session_state["single_example_title"] = example.title
+    st.session_state["single_upload_revision"] = st.session_state.get("single_upload_revision", 0) + 1
+
+
+def remember_inspector_prompt():
+    st.session_state["single_prompt"] = st.session_state["_single_prompt_widget"]
+
+
+def display_object_name(value, evidence):
+    """Escape input text and identify tentative detector-only matches."""
+    name = str(value)
+    label = escape(name)
+    if isinstance(evidence, dict) and evidence.get(name) == "object detector (tentative)":
+        label += " (detector: review)"
+    return label
+
+
+def show_hallucination_assessment(result):
+    label, indicators, status = hallucination_assessment(result)
+    st.subheader("Hallucination assessment")
+    if status == "possible":
+        st.warning(label)
+    elif status == "inconclusive":
+        st.warning(label)
+    else:
+        st.info(label)
+    score_col, indicator_col, unverified_col = st.columns(3)
+    unverified = result.get("unverified", [])
+    unverified_count = len(unverified) if isinstance(unverified, list) else len([value for value in str(unverified).split(", ") if value])
+    score_col.metric("Assessment", {"possible": "Review", "inconclusive": "Incomplete", "no_indicators": "No indicators"}[status],
+                     help="The current checks are not calibrated to produce a reliable hallucination percentage.")
+    indicator_col.metric("Possible hallucination indicators", len(indicators))
+    unverified_col.metric("Unverified prompt objects", unverified_count)
+    for indicator in indicators:
+        st.write("- " + indicator)
+    if status == "inconclusive":
+        st.caption("Unverified details have not been established as hallucinations.")
+    elif unverified_count:
+        st.caption("Some prompt details remain unverified; review the possible indicators and image.")
+    st.caption("A reliable hallucination percentage is not available: these checks can miss errors, even when no indicators are found.")
+    detections = result.get("object_detections", [])
+    if isinstance(detections, list) and detections:
+        st.markdown("**Object detector evidence**")
+        st.caption("Detector scores are not proof. Review candidates score below 0.25 and remain unverified. Boxes are pixel coordinates: left, top, right, bottom.")
+        st.dataframe(pd.DataFrame(detections), hide_index=True, use_container_width=True)
+    elif result.get("object_detection_status") == "complete":
+        st.info("The object detector returned no matches above its threshold. This does not prove an object is absent.")
+    elif result.get("object_detection_status") == "no_objects":
+        st.info("The prompt has no concrete object terms for the object detector to check.")
 
 
 # -----------------------------------------------------------------------------
@@ -279,15 +389,12 @@ st.markdown(
             </div>
             <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem;">
                 <div style="display: flex; gap: 0.4rem;">
-                    <span style="background: rgba(108, 99, 255, 0.2); color: #A5B4FC; border: 1px solid rgba(108, 99, 255, 0.4); padding: 0.25rem 0.7rem; border-radius: 9999px; font-size: 0.8rem; font-weight: 700;">
-                        SRIB-PRISM CITB_25TS14
-                    </span>
                     <span style="background: rgba(16, 185, 129, 0.2); color: #6EE7B7; border: 1px solid rgba(16, 185, 129, 0.4); padding: 0.25rem 0.7rem; border-radius: 9999px; font-size: 0.8rem; font-weight: 700;">
                         v3.0.0 Pro
                     </span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; color: #10B981; margin-top: 0.3rem;">
-                    <span class="pulse-dot"></span> <b>Neural Pipeline Ready</b>
+                    <span class="pulse-dot"></span> <b>Evaluation Workspace</b>
                 </div>
             </div>
         </div>
@@ -324,6 +431,7 @@ st.sidebar.markdown("---")
 
 # Telemetry Hardware Card
 device_type = get_device().upper()
+model_status = get_model_status()
 st.sidebar.markdown(
     f"""
     <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 0.9rem; margin-bottom: 1.2rem;">
@@ -335,16 +443,20 @@ st.sidebar.markdown(
             <span style="color: {'#10B981' if device_type == 'CUDA' else '#38BDF8'}; font-weight: 700;">{device_type}</span>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.25rem;">
-            <span style="color: #94A3B8;">OpenCLIP ViT-B-32:</span>
-            <span style="color: #10B981; font-weight: 600;">● Active</span>
+            <span style="color: #94A3B8;">CLIP ViT-B/32:</span>
+            <span style="color: #94A3B8; font-weight: 600;">{model_status['clip']}</span>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.25rem;">
             <span style="color: #94A3B8;">Salesforce BLIP:</span>
-            <span style="color: #10B981; font-weight: 600;">● Active</span>
+            <span style="color: #94A3B8; font-weight: 600;">{model_status['blip']}</span>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
             <span style="color: #94A3B8;">spaCy NLP Parser:</span>
-            <span style="color: #10B981; font-weight: 600;">● Active</span>
+            <span style="color: #94A3B8; font-weight: 600;">{model_status['spacy']}</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+            <span style="color: #94A3B8;">MediaPipe:</span>
+            <span style="color: #94A3B8; font-weight: 600;">{model_status['mediapipe']}</span>
         </div>
     </div>
     """,
@@ -354,19 +466,36 @@ st.sidebar.markdown(
 include_anatomy = st.sidebar.checkbox(
     "MediaPipe Anatomical Checks",
     value=True,
-    help="Detects extra/missing fingers, unnatural joint rotations, and face anomalies.",
+    help="Checks hand landmarks and joint geometry. Extended-finger counts are pose estimates.",
+)
+include_grounding = st.sidebar.checkbox(
+    "Object detection (OWL-ViT)", value=False,
+    help="Optionally check requested objects in the image. This uses extra memory, can be slow on CPU, and requires locally cached OWL-ViT weights.",
 )
 
 clean_dir = cfg.get("paths", {}).get("output_clean_dir", "outputs/clean_images")
 hallucinated_dir = cfg.get("paths", {}).get("output_hallucinated_dir", "outputs/hallucinated_images")
+review_dir = cfg.get("paths", {}).get("output_review_dir", "outputs/review_images")
 os.makedirs(clean_dir, exist_ok=True)
 os.makedirs(hallucinated_dir, exist_ok=True)
+os.makedirs(review_dir, exist_ok=True)
 
 
 # =============================================================================
 # MODE 1: DATASET ANALYTICS & BATCH RUN
 # =============================================================================
 if mode == "📊 Dataset Analytics & Batch Run":
+    with st.expander("Object detection validation results"):
+        validation_path = os.path.join(os.path.dirname(__file__), "data", "benchmarks", "object_detection_smoke_results.json")
+        try:
+            with open(validation_path, encoding="utf-8") as source:
+                validation = json.load(source)
+            metrics = validation["metrics"]
+            st.write(f"OWL-ViT smoke test: {metrics['images']} images, {metrics['labels']} labeled object checks. Threshold: {validation['threshold']}.")
+            st.write(f"Correct detections: {metrics['tp']} / {metrics['tp'] + metrics['fn']} present labels. False detections: {metrics['fp']} / {metrics['fp'] + metrics['tn']} absent labels.")
+            st.caption(f"Run: {validation['run_utc']} | {validation['elapsed_seconds']:.1f}s including model loading. This small manually annotated example set is not an independent accuracy benchmark and does not validate hallucination, captioning, or anatomy scores.")
+        except (OSError, ValueError, KeyError, TypeError):
+            st.info("No validation report is available. Run scripts/benchmark_grounding.py with --summary to generate one.")
     col_opt1, col_opt2 = st.columns([2, 1])
 
     with col_opt1:
@@ -421,13 +550,17 @@ if mode == "📊 Dataset Analytics & Batch Run":
             col_s1, col_s2, col_s3 = st.columns([2, 1, 1])
 
             with col_s1:
-                sample_size = st.slider(
-                    "Batch Evaluation Sample Size",
-                    min_value=1,
-                    max_value=len(df),
-                    value=min(25, len(df)),
-                    help="Control how many samples to run through the neural pipeline.",
-                )
+                if len(df) == 1:
+                    sample_size = 1
+                    st.info("This dataset contains one sample.")
+                else:
+                    sample_size = st.slider(
+                        "Batch Evaluation Sample Size",
+                        min_value=1,
+                        max_value=len(df),
+                        value=min(25, len(df)),
+                        help="Control how many samples to run through the neural pipeline.",
+                    )
 
             with col_s2:
                 compute_fcd_toggle = st.checkbox(
@@ -453,44 +586,61 @@ if mode == "📊 Dataset Analytics & Batch Run":
                     status_box.markdown(
                         f"""
                         <div style="background: rgba(108, 99, 255, 0.1); border: 1px solid rgba(108, 99, 255, 0.3); border-radius: 8px; padding: 0.6rem 1rem;">
-                            <b>Processing Sample {i+1} of {total}:</b> <i>"{row['prompt'][:70]}..."</i>
+                            <b>Processing Sample {i+1} of {total}:</b> <i>"{escape(str(row['prompt'])[:70])}..."</i>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
-                    res = cached_evaluate(row["prompt"], row["image_path"], include_anatomy=include_anatomy)
+                    res = cached_evaluate(
+                        row["prompt"], row["image_path"], include_anatomy=include_anatomy,
+                        _progress_callback=status_box.info,
+                        include_grounding=include_grounding,
+                    )
                     results.append(res)
                     progress_bar.progress((i + 1) / total)
 
                     # Auto-route into clean / hallucinated output folders
                     img_p = res.get("image_path", "")
-                    if os.path.exists(img_p):
+                    if not res.get("error") and os.path.exists(img_p):
                         fname = f"{uuid.uuid4().hex[:8]}_{os.path.basename(img_p)}"
-                        if res["hallucination_score"] >= 70.0:
+                        if res.get("review_required", False):
+                            shutil.copy(img_p, os.path.join(review_dir, fname))
+                        elif res["hallucination_score"] >= 70.0:
                             shutil.copy(img_p, os.path.join(clean_dir, fname))
                         else:
                             shutil.copy(img_p, os.path.join(hallucinated_dir, fname))
 
-                elapsed = round(time.time() - start_time, 2)
-                status_box.success(f"✨ Successfully evaluated {total} samples in {elapsed}s ({round(elapsed/max(total,1), 2)}s / sample)!")
-
                 report_df = generate_report(results)
                 st.session_state["report_df"] = report_df
-                st.session_state["eval_time"] = elapsed
 
                 # FCD Calculation
+                st.session_state["fcd_score"] = None
                 if compute_fcd_toggle:
-                    valid_paths = [r["image_path"] for r in results if os.path.exists(r.get("image_path", ""))]
+                    valid_paths = [r["image_path"] for r in results
+                                   if not r.get("error") and os.path.exists(r.get("image_path", ""))]
                     if len(valid_paths) >= 2:
                         with st.spinner("Computing Fréchet CLIP Distance against COCO baseline..."):
                             fcd = compute_fcd_for_generated(valid_paths)
                             st.session_state["fcd_score"] = fcd
                     else:
                         st.session_state["fcd_score"] = None
+                elapsed = round(time.time() - start_time, 2)
+                st.session_state["eval_time"] = elapsed
+                failed = sum(bool(result.get("error")) for result in results)
+                if failed:
+                    status_box.warning(f"Evaluated {total - failed} of {total} samples in {elapsed}s; {failed} failed.")
+                else:
+                    status_box.success(f"✨ Successfully evaluated {total} samples in {elapsed}s ({round(elapsed/max(total,1), 2)}s / sample)!")
 
     # DISPLAY DASHBOARD IF EVALUATION COMPLETED
     if "report_df" in st.session_state:
         report_df: pd.DataFrame = st.session_state["report_df"]
+        show_evaluation_warnings(report_df.to_dict("records"))
+        if "error" in report_df:
+            report_df = report_df[report_df["error"].isna() | report_df["error"].eq("")]
+        if report_df.empty:
+            st.info("No successful evaluations are available. Fix the reported errors and retry.")
+            st.stop()
         stats = compute_summary_statistics(report_df)
 
         st.markdown("<div style='height: 1.5rem;'></div>", unsafe_allow_html=True)
@@ -525,9 +675,9 @@ if mode == "📊 Dataset Analytics & Batch Run":
                 st.markdown(
                     f"""
                     <div class="kpi-card kpi-hallucination">
-                        <div class="kpi-title">🛡️ Hallucination Freedom</div>
-                        <div class="kpi-value">{stats['avg_hallucination']:.1f}<span style="font-size: 1.1rem; color: #64748B;">/100</span></div>
-                        <div class="kpi-subtext">Penalty absence (Higher = Cleaner)</div>
+                        <div class="kpi-title">🛡️ Needs Review</div>
+                        <div class="kpi-value">{stats['hallucinated_samples']}</div>
+                        <div class="kpi-subtext">Samples with unresolved flags or weak signals</div>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -567,11 +717,11 @@ if mode == "📊 Dataset Analytics & Batch Run":
                 f"""
                 <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; padding: 0.8rem 1.4rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.5rem;">
                     <div>
-                        <span style="color: #94A3B8; font-size: 0.9rem;">Clean Generation Rate:</span> 
+                        <span style="color: #94A3B8; font-size: 0.9rem;">High Consistency, No Unresolved Flags:</span>
                         <b style="color: #10B981; font-size: 1.05rem;"> {stats['clean_samples']} of {stats['total_samples']} ({stats['clean_rate_pct']}%)</b>
                     </div>
                     <div>
-                        <span style="color: #94A3B8; font-size: 0.9rem;">Hallucinated Generation Rate:</span> 
+                        <span style="color: #94A3B8; font-size: 0.9rem;">Needs Review:</span>
                         <b style="color: #EF4444; font-size: 1.05rem;"> {stats['hallucinated_samples']} of {stats['total_samples']} ({stats['hallucinated_rate_pct']}%)</b>
                     </div>
                     <div>
@@ -608,44 +758,32 @@ if mode == "📊 Dataset Analytics & Batch Run":
         with tab_explorer:
             st.subheader("Interactive Sample Records & Filtering")
 
-            col_f1, col_f2 = st.columns(2)
-            with col_f1:
-                filter_hallucination = st.slider(
-                    "Filter by Minimum Hallucination Score (Higher = Cleaner)",
-                    min_value=0.0,
-                    max_value=100.0,
-                    value=0.0,
-                    step=5.0,
-                )
-            with col_f2:
-                filter_adherence = st.slider(
-                    "Filter by Minimum Adherence Score",
-                    min_value=0.0,
-                    max_value=100.0,
-                    value=0.0,
-                    step=5.0,
-                )
+            filter_adherence = st.slider(
+                "Filter by Minimum Adherence Score",
+                min_value=0.0, max_value=100.0, value=0.0, step=5.0,
+            )
 
             filtered_df = report_df[
-                (report_df["hallucination_score"] >= filter_hallucination)
-                & (report_df["adherence_score"] >= filter_adherence)
+                report_df["adherence_score"] >= filter_adherence
             ].copy()
 
             # Add status badge column
-            filtered_df["Status"] = filtered_df["hallucination_score"].apply(
-                lambda s: "✨ Clean" if s >= 70.0 else "⚠️ Hallucinated"
+            review_flags = filtered_df.get("review_required", pd.Series(False, index=filtered_df.index)).fillna(False).astype(bool)
+            filtered_df["Status"] = (review_flags | (filtered_df["hallucination_score"] < 70.0)).map(
+                {True: "Needs review", False: "High consistency"}
             )
 
             display_cols = [
                 "Status",
+                "hallucination_status",
                 "final_score",
-                "hallucination_score",
                 "adherence_score",
                 "realism_score",
                 "clip_score",
                 "prompt",
                 "matched",
                 "missing",
+                "unverified",
                 "extra",
                 "anatomy_details",
             ]
@@ -676,6 +814,8 @@ if mode == "📊 Dataset Analytics & Batch Run":
             )
 
             sample_data = report_df.iloc[sample_idx]
+            sample_evidence = sample_data.get("object_evidence", {})
+            show_hallucination_assessment(sample_data.to_dict())
             col_view_img, col_view_radar, col_view_gauge = st.columns([1.1, 1.3, 1])
 
             with col_view_img:
@@ -702,28 +842,28 @@ if mode == "📊 Dataset Analytics & Batch Run":
                     </div>
                     <div style="margin-bottom: 0.5rem;">
                         <span style="color: #94A3B8; font-weight: 600;">Original Prompt:</span> 
-                        <span style="color: #F8FAFC;">"{sample_data['prompt']}"</span>
+                        <span style="color: #F8FAFC;">"{escape(str(sample_data['prompt']))}"</span>
                     </div>
                     <div style="margin-bottom: 0.8rem;">
                         <span style="color: #94A3B8; font-weight: 600;">BLIP Generated Caption:</span> 
-                        <span style="color: #A5B4FC; font-style: italic;">"{sample_data.get('caption', 'N/A')}"</span>
+                        <span style="color: #A5B4FC; font-style: italic;">"{escape(str(sample_data.get('caption', 'N/A')))}"</span>
                     </div>
                     <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
                         <div>
                             <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">MATCHED ENTITIES</span>
-                            {''.join([f'<span class="badge-chip badge-matched">✓ {o}</span>' for o in str(sample_data.get('matched', '')).split(', ') if o and o != 'None']) or '<span style="color: #64748B; font-size: 0.85rem;">None</span>'}
+                            {''.join([f'<span class="badge-chip badge-matched">✓ {display_object_name(o, sample_evidence)}</span>' for o in str(sample_data.get('matched', '')).split(', ') if o and o != 'None']) or '<span style="color: #64748B; font-size: 0.85rem;">None</span>'}
                         </div>
                         <div>
-                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">MISSING PROMPT OBJECTS</span>
-                            {''.join([f'<span class="badge-chip badge-missing">✗ {o}</span>' for o in str(sample_data.get('missing', '')).split(', ') if o and o != 'None']) or '<span style="color: #64748B; font-size: 0.85rem;">None</span>'}
+                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">NOT VERIFIED</span>
+                            {''.join([f'<span class="badge-chip badge-extra">? {escape(str(o))}</span>' for o in str(sample_data.get('unverified', '')).split(', ') if o and o != 'None']) or '<span style="color: #64748B; font-size: 0.85rem;">None</span>'}
                         </div>
                         <div>
-                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">EXTRA HALLUCINATED OBJECTS</span>
-                            {''.join([f'<span class="badge-chip badge-extra">! {o}</span>' for o in str(sample_data.get('extra', '')).split(', ') if o and o != 'None']) or '<span style="color: #64748B; font-size: 0.85rem;">None</span>'}
+                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">ADDITIONAL CAPTION DETAILS</span>
+                            {''.join([f'<span class="badge-chip badge-extra">! {escape(str(o))}</span>' for o in str(sample_data.get('extra', '')).split(', ') if o and o != 'None']) or '<span style="color: #64748B; font-size: 0.85rem;">None</span>'}
                         </div>
                         <div>
                             <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">ANATOMICAL DIAGNOSTIC</span>
-                            <span class="badge-chip badge-anatomy">{sample_data.get('anatomy_details', 'None')}</span>
+                            <span class="badge-chip badge-anatomy">{escape(str(sample_data.get('anatomy_details', 'None')))}</span>
                         </div>
                     </div>
                 </div>
@@ -748,58 +888,99 @@ elif mode == "🔍 Single Image Diagnostic Inspector":
         unsafe_allow_html=True,
     )
 
-    # Prompt Preset Chips
-    st.markdown("**Quick Preset Prompts:**")
-    preset_cols = st.columns(4)
-    if preset_cols[0].button("🧸 Teddy Bear on Sofa"):
-        st.session_state["single_prompt"] = "A realistic photo of a cute brown teddy bear sitting on a blue sofa"
-    if preset_cols[1].button("🖐️ Hand with 5 Fingers"):
-        st.session_state["single_prompt"] = "a realistic photo of a human hand showing exactly five natural fingers"
-        sample_finger = resolve_image_path("data/finger_test/img1.jpeg")
-        if os.path.exists(sample_finger):
-            st.session_state["single_image_path"] = sample_finger
-    if preset_cols[2].button("🚗 Red Sports Car"):
-        st.session_state["single_prompt"] = "a shiny red sports car parked on an asphalt street in daylight"
-    if preset_cols[3].button("☕ Coffee Cup on Wooden Table"):
-        st.session_state["single_prompt"] = "a ceramic coffee cup steaming on a rustic wooden table"
+    st.subheader("AI-generated example images and prompts")
+    st.caption("Choose an AI-generated example to load its image and prompt, then edit the prompt or analyze it below.")
+    examples = get_inspector_examples()
+    for start in range(0, len(examples), 3):
+        example_cols = st.columns(3)
+        for column, example in zip(example_cols, examples[start : start + 3]):
+            with column:
+                st.image(str(example.image_path), caption=example.title, width="stretch")
+                st.caption(example.prompt)
+                st.button(
+                    f"Use {example.title}", key=f"single_example_{example.id}",
+                    on_click=select_inspector_example, args=(example,), use_container_width=True,
+                )
+    if not examples:
+        st.info("No bundled examples are available. Upload an image and enter a prompt below.")
+
+    st.session_state.setdefault("single_prompt", "")
+    st.session_state.setdefault("_single_prompt_widget", st.session_state["single_prompt"])
 
     col_in1, col_in2 = st.columns([1.2, 1])
 
     with col_in1:
-        default_p = st.session_state.get(
-            "single_prompt", "A realistic photo of a cute brown teddy bear sitting on a blue sofa"
+        custom_prompt = st.text_input(
+            "Target Text Prompt", key="_single_prompt_widget",
+            on_change=remember_inspector_prompt, placeholder="Describe what the image should show",
         )
-        custom_prompt = st.text_input("Target Text Prompt", value=default_p)
         uploaded_img = st.file_uploader(
-            "Upload Image to Inspect (PNG, JPG, WEBP)", type=["jpg", "jpeg", "png", "webp"]
+            "Upload Image to Inspect (PNG, JPG, WEBP)", type=["jpg", "jpeg", "png", "webp"],
+            key=f"single_upload_{st.session_state.get('single_upload_revision', 0)}",
         )
-
-    with col_in2:
-        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        if st.button("🧪 Load Finger Anomaly Reference Sample"):
-            sample_finger = resolve_image_path("data/finger_test/img1.jpeg")
-            if os.path.exists(sample_finger):
-                st.session_state["single_image_path"] = sample_finger
-                st.session_state["single_prompt"] = "a realistic photo of a human hand showing five natural fingers"
-                st.rerun()
 
     active_image = None
+    active_image_input = None
     if uploaded_img is not None:
+        active_image_input = uploaded_img.getvalue()
         active_image = Image.open(uploaded_img).convert("RGB")
     elif "single_image_path" in st.session_state and os.path.exists(st.session_state["single_image_path"]):
+        active_image_input = st.session_state["single_image_path"]
         active_image = Image.open(st.session_state["single_image_path"]).convert("RGB")
 
+    with col_in2:
+        if active_image is not None:
+            preview_label = "Uploaded image" if uploaded_img is not None else st.session_state.get("single_example_title", "Selected image")
+            st.image(active_image, caption=preview_label, width="stretch")
+        else:
+            st.info("Choose an example above or upload your own image to see a preview.")
+
     if active_image is not None and custom_prompt:
+        current_key = evaluation_key(custom_prompt, active_image_input, include_anatomy, include_grounding)
         st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
         analyze_btn = st.button("🚀 Analyze Image", type="primary", use_container_width=True)
 
         if analyze_btn:
+            stage_status = st.empty()
             with st.spinner("Executing neural inspection pipeline (BLIP, OpenCLIP, spaCy, MediaPipe)..."):
                 start_t = time.time()
-                eval_res = evaluate_sample(custom_prompt, active_image, include_anatomy=include_anatomy)
+                eval_res = cached_evaluate(
+                    custom_prompt, active_image_input, include_anatomy=include_anatomy,
+                    _progress_callback=stage_status.info,
+                    include_grounding=include_grounding,
+                )
                 exec_time = round(time.time() - start_t, 2)
 
-            st.success(f"⚡ Evaluation completed in {exec_time}s!")
+            stage_status.empty()
+            st.session_state["single_result"] = eval_res
+            st.session_state["single_result_key"] = current_key
+            st.session_state["single_result_time"] = exec_time
+
+        if st.session_state.get("single_result_key") == current_key:
+            eval_res = st.session_state["single_result"]
+            exec_time = st.session_state["single_result_time"]
+            show_evaluation_warnings([eval_res])
+            if eval_res.get("error"):
+                st.stop()
+            if eval_res.get("cache_hit"):
+                st.info("Showing a cached result for this image, prompt, and settings.")
+            else:
+                st.success(f"Evaluation completed in {exec_time}s!")
+            st.caption("Scores are estimates; the composite includes an uncalibrated consistency heuristic. Not verified means insufficient evidence, not a missing object. Additional caption details are not automatically hallucinations. The CSV retains the raw heuristic for analysis.")
+            show_hallucination_assessment(eval_res)
+            if eval_res.get("object_detections"):
+                from src.vision.object_grounding import draw_detections
+                with st.expander("View object detection boxes", expanded=True):
+                    st.image(draw_detections(active_image, eval_res["object_detections"]),
+                             caption="Cyan: tentative detection. Amber: lower-confidence review candidate.", width="stretch")
+            st.download_button(
+                "Download image evaluation (CSV)",
+                data=generate_report([eval_res]).to_csv(index=False).encode("utf-8"),
+                file_name="image_evaluation.csv", mime="text/csv",
+            )
+            if eval_res.get("timings"):
+                with st.expander("Evaluation timing details"):
+                    st.json(eval_res["timings"])
 
             col_c1, col_c2, col_c3 = st.columns([1, 1.2, 1])
 
@@ -815,6 +996,7 @@ elif mode == "🔍 Single Image Diagnostic Inspector":
                 st.plotly_chart(fig_gauge, use_container_width=True)
 
             # Entity Diagnostics Box
+            single_evidence = eval_res.get("object_evidence", {})
             st.markdown(
                 f"""
                 <div class="glass-panel">
@@ -823,28 +1005,28 @@ elif mode == "🔍 Single Image Diagnostic Inspector":
                     </div>
                     <div style="margin-bottom: 0.4rem;">
                         <span style="color: #94A3B8; font-weight: 600;">Prompt:</span> 
-                        <span style="color: #F8FAFC;">"{eval_res['prompt']}"</span>
+                        <span style="color: #F8FAFC;">"{escape(str(eval_res['prompt']))}"</span>
                     </div>
                     <div style="margin-bottom: 0.8rem;">
                         <span style="color: #94A3B8; font-weight: 600;">BLIP Generated Caption:</span> 
-                        <span style="color: #A5B4FC; font-style: italic;">"{eval_res.get('caption', 'N/A')}"</span>
+                        <span style="color: #A5B4FC; font-style: italic;">"{escape(str(eval_res.get('caption', 'N/A')))}"</span>
                     </div>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;">
                         <div>
                             <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">MATCHED OBJECTS</span>
-                            {''.join([f'<span class="badge-chip badge-matched">✓ {o}</span>' for o in eval_res['matched']]) or '<span style="color: #64748B;">None</span>'}
+                            {''.join([f'<span class="badge-chip badge-matched">✓ {display_object_name(o, single_evidence)}</span>' for o in eval_res['matched']]) or '<span style="color: #64748B;">None</span>'}
                         </div>
                         <div>
-                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">MISSING OBJECTS</span>
-                            {''.join([f'<span class="badge-chip badge-missing">✗ {o}</span>' for o in eval_res['missing']]) or '<span style="color: #64748B;">None</span>'}
+                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">NOT VERIFIED</span>
+                            {''.join([f'<span class="badge-chip badge-extra">? {escape(str(o))}</span>' for o in eval_res.get('unverified', [])]) or '<span style="color: #64748B;">None</span>'}
                         </div>
                         <div>
-                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">EXTRA (HALLUCINATED)</span>
-                            {''.join([f'<span class="badge-chip badge-extra">! {o}</span>' for o in eval_res['extra']]) or '<span style="color: #64748B;">None</span>'}
+                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">ADDITIONAL CAPTION DETAILS</span>
+                            {''.join([f'<span class="badge-chip badge-extra">! {escape(str(o))}</span>' for o in eval_res['extra']]) or '<span style="color: #64748B;">None</span>'}
                         </div>
                         <div>
-                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">ANATOMICAL FLAGS</span>
-                            <span class="badge-chip badge-anatomy">{eval_res['anatomy_details']}</span>
+                            <span style="color: #94A3B8; font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 0.2rem;">LANDMARK OBSERVATIONS</span>
+                            <span class="badge-chip badge-anatomy">{escape(str(eval_res['anatomy_details']))}</span>
                         </div>
                     </div>
                 </div>
@@ -860,9 +1042,9 @@ elif mode == "🖐️ Human Anatomy Benchmark":
     st.markdown(
         """
         <div style="margin-bottom: 1rem;">
-            <h2 style="margin: 0; font-size: 1.5rem; font-weight: 700;">🖐️ Human Anatomical Hallucination Benchmark</h2>
+            <h2 style="margin: 0; font-size: 1.5rem; font-weight: 700;">🖐️ Hand & Pose Landmark Benchmark</h2>
             <p style="margin: 0; color: #94A3B8; font-size: 0.95rem;">
-                Standardized benchmark testing MediaPipe finger counting, polydactyly detection, and limb deformation quantification.
+                MediaPipe hand landmarks and joint geometry. Extended-finger estimates cannot establish missing or extra fingers.
             </p>
         </div>
         """,
@@ -883,7 +1065,7 @@ elif mode == "🖐️ Human Anatomy Benchmark":
             b_results = []
             b_progress = st.progress(0)
             for idx, row in bdf.iterrows():
-                res = cached_evaluate(row["prompt"], row["image_path"], include_anatomy=True)
+                res = cached_evaluate(row["prompt"], row["image_path"], include_anatomy=True, include_grounding=include_grounding)
                 b_results.append(res)
                 b_progress.progress((idx + 1) / len(bdf))
 
@@ -892,6 +1074,7 @@ elif mode == "🖐️ Human Anatomy Benchmark":
 
         if "bench_report" in st.session_state:
             bench_report: pd.DataFrame = st.session_state["bench_report"]
+            show_evaluation_warnings(bench_report.to_dict("records"))
 
             # Visual Benchmark Gallery
             st.subheader("Benchmark Test Set Gallery")
@@ -901,7 +1084,8 @@ elif mode == "🖐️ Human Anatomy Benchmark":
                     img_p = bench_report.iloc[i]["image_path"]
                     if os.path.exists(img_p):
                         st.image(img_p, caption=f"Test Case #{i+1}", use_container_width=True)
-                        st.write(f"**Score:** `{bench_report.iloc[i]['hallucination_score']}`")
+                        label, _, _ = hallucination_assessment(bench_report.iloc[i].to_dict())
+                        st.write(f"**Assessment:** {label}")
                         st.write(f"**Flags:** `{bench_report.iloc[i]['anatomy_details']}`")
 
             st.subheader("Full Benchmark Records")
@@ -909,9 +1093,7 @@ elif mode == "🖐️ Human Anatomy Benchmark":
                 bench_report[
                     [
                         "final_score",
-                        "hallucination_score",
                         "adherence_score",
-                        "anatomy_anomaly_score",
                         "anatomy_details",
                         "prompt",
                     ]

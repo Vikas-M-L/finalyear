@@ -1,0 +1,17 @@
+{
+  "dataset": "data/benchmarks/object_detection_smoke.csv",
+  "model": "google/owlvit-base-patch32",
+  "threshold": 0.25,
+  "run_utc": "2026-11-17T18:31:03.358768+00:00",
+  "elapsed_seconds": 49.91,
+  "metrics": {
+    "tp": 9,
+    "fp": 0,
+    "fn": 4,
+    "tn": 6,
+    "precision": 1.0,
+    "recall": 0.6923076923076923,
+    "images": 6,
+    "labels": 19
+  }
+}

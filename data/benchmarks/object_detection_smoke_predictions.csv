@@ -1,0 +1,20 @@
+image_path,object,present,detected,confidence,result
+data/examples/cats_on_sofa.jpg,cat,True,True,0.717,tp
+data/examples/cats_on_sofa.jpg,sofa,True,False,,fn
+data/examples/cats_on_sofa.jpg,airplane,False,False,,tn
+data/examples/pizza_kitchen.jpg,person,True,True,0.429,tp
+data/examples/pizza_kitchen.jpg,pizza,True,False,,fn
+data/examples/pizza_kitchen.jpg,pot,True,False,,fn
+data/examples/pizza_kitchen.jpg,giraffe,False,False,,tn
+data/examples/city_sidewalk.jpg,person,True,True,0.269,tp
+data/examples/city_sidewalk.jpg,shopping cart,True,True,0.347,tp
+data/examples/city_sidewalk.jpg,airplane,False,False,,tn
+data/examples/fire_hydrant.jpg,fire hydrant,True,True,0.668,tp
+data/examples/fire_hydrant.jpg,person,True,True,0.391,tp
+data/examples/fire_hydrant.jpg,cat,False,False,,tn
+data/examples/anime_alley.png,person,True,True,0.277,tp
+data/examples/anime_alley.png,alley,True,False,,fn
+data/examples/anime_alley.png,car,False,False,,tn
+data/examples/open_palms.jpg,person,True,True,0.438,tp
+data/examples/open_palms.jpg,hand,True,True,0.253,tp
+data/examples/open_palms.jpg,car,False,False,,tn

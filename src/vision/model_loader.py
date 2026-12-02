@@ -1,7 +1,9 @@
-import functools
-import os
+import sys
+import time
+from pathlib import Path
 import torch
 from typing import Tuple, Any, Optional
+from src.config import load_config
 
 _DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -11,6 +13,13 @@ _CLIP_TOKENIZER = None
 
 _BLIP_PROCESSOR = None
 _BLIP_MODEL = None
+_BLIP_RETRY_AFTER = 0.0
+_BLIP_ERROR = ""
+_BLIP_LOCAL_WARNING = (
+    "BLIP captioning is unavailable locally. A fallback caption was used; "
+    "object matching and the resulting scores may be unreliable. "
+    "Run python scripts/download_models.py to install the model weights."
+)
 
 _SPACY_NLP = None
 
@@ -25,6 +34,34 @@ def get_device() -> str:
     return _DEVICE
 
 
+def get_captioning_warning() -> str:
+    """Explain when the caption used for scoring is a fallback."""
+    return _BLIP_ERROR
+
+
+def get_model_status():
+    """Read current model state without loading or downloading anything."""
+    return {
+        "clip": "Loaded" if _CLIP_MODEL is not None else "Not loaded",
+        "blip": "Loaded" if _BLIP_MODEL is not None else ("Unavailable" if _BLIP_ERROR else "Not loaded"),
+        "spacy": "Loaded" if _SPACY_NLP is not None else "Not loaded",
+        "mediapipe": "Loaded" if _MEDIAPIPE_AVAILABLE else ("Unavailable" if _MEDIAPIPE_AVAILABLE is False else "Not loaded"),
+    }
+
+
+def _has_local_blip_weights(model_name: str) -> bool:
+    """Check cache metadata without importing the caption-generation stack."""
+    filenames = (
+        "model.safetensors", "pytorch_model.bin",
+        "model.safetensors.index.json", "pytorch_model.bin.index.json",
+    )
+    if Path(model_name).is_dir():
+        return any((Path(model_name) / name).is_file() for name in filenames)
+    from huggingface_hub import try_to_load_from_cache
+
+    return any(isinstance(try_to_load_from_cache(model_name, name), str) for name in filenames)
+
+
 def get_clip_model(
     model_name: str = "ViT-B-32", pretrained: str = "openai"
 ) -> Tuple[Any, Any, Any, str]:
@@ -35,7 +72,12 @@ def get_clip_model(
     global _CLIP_MODEL, _CLIP_PREPROCESS, _CLIP_TOKENIZER
 
     if _CLIP_MODEL is None:
+        allow_downloads = load_config().get("models", {}).get("allow_downloads", False)
         try:
+            if not allow_downloads:
+                # OpenCLIP can fetch URL-based weights even in HF offline mode.
+                # Use the equivalent cached Transformers model in local-only mode.
+                raise ImportError("Using local Transformers CLIP weights")
             import open_clip
 
             model, _, preprocess = open_clip.create_model_and_transforms(
@@ -48,7 +90,7 @@ def get_clip_model(
             _CLIP_MODEL = model
             _CLIP_PREPROCESS = preprocess
             _CLIP_TOKENIZER = tokenizer
-        except (ImportError, Exception) as e:
+        except Exception:
             # Fallback to HuggingFace transformers CLIPModel
             from transformers import CLIPModel, CLIPProcessor
 
@@ -56,7 +98,11 @@ def get_clip_model(
             try:
                 model = CLIPModel.from_pretrained(hf_model_name, local_files_only=True)
                 processor = CLIPProcessor.from_pretrained(hf_model_name, local_files_only=True)
-            except Exception:
+            except Exception as e:
+                if not allow_downloads:
+                    raise RuntimeError(
+                        "CLIP weights are not available locally. Run python scripts/download_models.py first."
+                    ) from e
                 model = CLIPModel.from_pretrained(hf_model_name)
                 processor = CLIPProcessor.from_pretrained(hf_model_name)
 
@@ -77,23 +123,36 @@ def get_blip_model(
     Lazily loads BLIP processor and model on the active device.
     Gracefully handles offline or missing weights.
     """
-    global _BLIP_PROCESSOR, _BLIP_MODEL
+    global _BLIP_PROCESSOR, _BLIP_MODEL, _BLIP_RETRY_AFTER, _BLIP_ERROR
 
     if _BLIP_MODEL is None:
+        if time.monotonic() < _BLIP_RETRY_AFTER:
+            return None, None, _DEVICE
+        allow_downloads = load_config().get("models", {}).get("allow_downloads", False)
+        if not allow_downloads and not _has_local_blip_weights(model_name):
+            _BLIP_ERROR = _BLIP_LOCAL_WARNING
+            _BLIP_RETRY_AFTER = time.monotonic() + 60.0
+            return None, None, _DEVICE
         from transformers import BlipProcessor, BlipForConditionalGeneration
 
         try:
             processor = BlipProcessor.from_pretrained(model_name, local_files_only=True)
             model = BlipForConditionalGeneration.from_pretrained(model_name, local_files_only=True)
         except Exception:
+            if not allow_downloads:
+                _BLIP_ERROR = _BLIP_LOCAL_WARNING
+                _BLIP_RETRY_AFTER = time.monotonic() + 60.0
+                return None, None, _DEVICE
             try:
-                # Attempt online download only if not forced offline
-                processor = BlipProcessor.from_pretrained(model_name, timeout=5)
-                model = BlipForConditionalGeneration.from_pretrained(model_name, timeout=5)
+                processor = BlipProcessor.from_pretrained(model_name)
+                model = BlipForConditionalGeneration.from_pretrained(model_name)
             except Exception as e:
                 print(f"Warning: Could not load BLIP captioning model ({e}). Fallback mode active.")
+                _BLIP_ERROR = "BLIP could not be loaded. A fallback caption was used; scores may be unreliable."
                 _BLIP_PROCESSOR = None
                 _BLIP_MODEL = None
+                # Avoid repeating failed downloads for every image in a batch.
+                _BLIP_RETRY_AFTER = time.monotonic() + 60.0
                 return None, None, _DEVICE
 
         model = model.to(_DEVICE)
@@ -101,6 +160,8 @@ def get_blip_model(
 
         _BLIP_PROCESSOR = processor
         _BLIP_MODEL = model
+        _BLIP_RETRY_AFTER = 0.0
+        _BLIP_ERROR = ""
 
     return _BLIP_PROCESSOR, _BLIP_MODEL, _DEVICE
 
@@ -117,9 +178,13 @@ def get_spacy_nlp(model_name: str = "en_core_web_sm"):
         try:
             _SPACY_NLP = spacy.load(model_name)
         except OSError:
+            if not load_config().get("models", {}).get("allow_downloads", False):
+                raise RuntimeError(
+                    f"spaCy model {model_name} is missing. Run python scripts/download_models.py first."
+                )
             import subprocess
 
-            subprocess.run(["python", "-m", "spacy", "download", model_name], check=True)
+            subprocess.run([sys.executable, "-m", "spacy", "download", model_name], check=True)
             _SPACY_NLP = spacy.load(model_name)
 
     return _SPACY_NLP

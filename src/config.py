@@ -1,10 +1,11 @@
 import os
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from copy import deepcopy
+from typing import Any, Dict, Optional
 import yaml
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "models": {
+        "allow_downloads": False,
         "blip_model_name": "Salesforce/blip-image-captioning-base",
         "clip_model_name": "ViT-B-32",
         "clip_pretrained": "openai",
@@ -49,6 +50,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         ],
         "output_clean_dir": "outputs/clean_images",
         "output_hallucinated_dir": "outputs/hallucinated_images",
+        "output_review_dir": "outputs/review_images",
         "output_reports_dir": "outputs/reports",
     },
 }
@@ -59,6 +61,7 @@ _CONFIG_CACHE: Optional[Dict[str, Any]] = None
 def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """Loads configuration from YAML file or returns default configuration."""
     global _CONFIG_CACHE
+    use_default_path = config_path is None
     if _CONFIG_CACHE is not None and config_path is None:
         return _CONFIG_CACHE
 
@@ -73,22 +76,28 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
                 config_path = candidate
                 break
 
-    config = DEFAULT_CONFIG.copy()
+    config = deepcopy(DEFAULT_CONFIG)
     if config_path and os.path.exists(config_path):
         try:
             with open(config_path, "r", encoding="utf-8") as f:
                 user_cfg = yaml.safe_load(f) or {}
-                # Deep merge top-level sections
-                for section, vals in user_cfg.items():
-                    if isinstance(vals, dict) and section in config:
-                        config[section].update(vals)
-                    else:
-                        config[section] = vals
+                if not isinstance(user_cfg, dict):
+                    raise ValueError("Configuration must contain a YAML mapping")
+                _merge_config(config, user_cfg)
         except Exception as e:
             print(f"Warning: Failed to load config from {config_path}: {e}")
 
-    _CONFIG_CACHE = config
+    if use_default_path:
+        _CONFIG_CACHE = config
     return config
+
+
+def _merge_config(config: Dict[str, Any], overrides: Dict[str, Any]) -> None:
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(config.get(key), dict):
+            _merge_config(config[key], value)
+        else:
+            config[key] = deepcopy(value)
 
 
 def resolve_image_path(image_path: str) -> str:

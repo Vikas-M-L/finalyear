@@ -1,0 +1,20 @@
+image_path,object,present
+data/examples/cats_on_sofa.jpg,cat,1
+data/examples/cats_on_sofa.jpg,sofa,1
+data/examples/cats_on_sofa.jpg,airplane,0
+data/examples/pizza_kitchen.jpg,person,1
+data/examples/pizza_kitchen.jpg,pizza,1
+data/examples/pizza_kitchen.jpg,pot,1
+data/examples/pizza_kitchen.jpg,giraffe,0
+data/examples/city_sidewalk.jpg,person,1
+data/examples/city_sidewalk.jpg,shopping cart,1
+data/examples/city_sidewalk.jpg,airplane,0
+data/examples/fire_hydrant.jpg,fire hydrant,1
+data/examples/fire_hydrant.jpg,person,1
+data/examples/fire_hydrant.jpg,cat,0
+data/examples/anime_alley.png,person,1
+data/examples/anime_alley.png,alley,1
+data/examples/anime_alley.png,car,0
+data/examples/open_palms.jpg,person,1
+data/examples/open_palms.jpg,hand,1
+data/examples/open_palms.jpg,car,0

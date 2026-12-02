@@ -15,7 +15,7 @@ def generate_report(results: List[Dict[str, Any]]) -> pd.DataFrame:
     df = pd.DataFrame(results)
 
     # Format list columns for clean presentation and CSV export
-    for col in ["matched", "missing", "extra"]:
+    for col in ["matched", "missing", "unverified", "extra"]:
         if col in df.columns:
             df[col] = df[col].apply(
                 lambda x: ", ".join(x) if isinstance(x, (list, set, tuple)) else str(x)
@@ -28,6 +28,8 @@ def compute_summary_statistics(df: pd.DataFrame) -> Dict[str, Any]:
     """
     Computes aggregated KPIs and summary statistics across all evaluated samples.
     """
+    if "error" in df:
+        df = df[df["error"].isna() | df["error"].eq("")]
     if df.empty:
         return {
             "total_samples": 0,
@@ -38,6 +40,10 @@ def compute_summary_statistics(df: pd.DataFrame) -> Dict[str, Any]:
             "avg_clip": 0.0,
             "clean_rate": 0.0,
             "hallucination_rate": 0.0,
+            "clean_samples": 0,
+            "hallucinated_samples": 0,
+            "clean_rate_pct": 0.0,
+            "hallucinated_rate_pct": 0.0,
         }
 
     total = len(df)
@@ -48,7 +54,8 @@ def compute_summary_statistics(df: pd.DataFrame) -> Dict[str, Any]:
     avg_clip = float(df["clip_score"].mean()) if "clip_score" in df else 0.0
 
     # Samples with hallucination score >= 70 are considered clean/high quality
-    clean_count = int((df["hallucination_score"] >= 70).sum()) if "hallucination_score" in df else 0
+    review_required = df["review_required"].fillna(False).astype(bool) if "review_required" in df else pd.Series(False, index=df.index)
+    clean_count = int(((df["hallucination_score"] >= 70) & ~review_required).sum()) if "hallucination_score" in df else 0
     clean_rate = round((clean_count / total) * 100.0, 1) if total > 0 else 0.0
 
     return {

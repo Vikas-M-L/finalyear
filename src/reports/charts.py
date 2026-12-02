@@ -70,19 +70,20 @@ def create_gauge_chart(score: float, title: str = "Composite Quality") -> go.Fig
 def create_radar_chart(sample: Dict[str, Any]) -> go.Figure:
     """Creates a multi-axis spider/radar chart profiling a single image's evaluation signals."""
     adh = float(sample.get("adherence_score", 0))
-    hall = float(sample.get("hallucination_score", 0))
     real = float(sample.get("realism_score", 0))
     clip_val = float(sample.get("clip_score", 0)) * 100.0
     anatomy_val = 100.0 - (float(sample.get("anatomy_anomaly_score", 0.0)) * 100.0)
 
     categories = [
         "Prompt Adherence",
-        "Hallucination Freedom",
         "Visual Realism",
-        "CLIP Grounding",
+        "CLIP Similarity",
         "Anatomy Integrity",
     ]
-    values = [adh, hall, real, clip_val, anatomy_val]
+    values = [adh, real, clip_val, anatomy_val]
+    if not sample.get("anatomy_assessed", True):
+        categories = categories[:-1]
+        values = values[:-1]
     # Close polygon
     categories_closed = categories + [categories[0]]
     values_closed = values + [values[0]]
@@ -107,7 +108,7 @@ def create_radar_chart(sample: Dict[str, Any]) -> go.Figure:
             r=[70] * len(categories_closed),
             theta=categories_closed,
             line=dict(color="rgba(16, 185, 129, 0.5)", width=1.5, dash="dash"),
-            name="Clean Target (70+)",
+            name="Reference (70)",
             showlegend=True,
         )
     )
@@ -146,14 +147,14 @@ def create_radar_chart(sample: Dict[str, Any]) -> go.Figure:
 
 def create_score_distribution_chart(df: pd.DataFrame) -> go.Figure:
     """Creates a multi-metric distribution chart showing score densities."""
-    cols = ["adherence_score", "hallucination_score", "realism_score", "final_score"]
+    cols = ["adherence_score", "realism_score", "final_score"]
     labels = {
         "adherence_score": "Adherence",
-        "hallucination_score": "Hallucination Freedom",
+        "hallucination_score": "Consistency Estimate",
         "realism_score": "Realism",
         "final_score": "Composite Quality",
     }
-    colors = ["#38BDF8", "#F472B6", "#34D399", "#818CF8"]
+    colors = ["#38BDF8", "#34D399", "#818CF8"]
 
     fig = go.Figure()
 
@@ -179,11 +180,10 @@ def create_score_distribution_chart(df: pd.DataFrame) -> go.Figure:
         paper_bgcolor=BG_TRANSPARENT,
         plot_bgcolor=BG_TRANSPARENT,
         yaxis=dict(
-            title="Score (0 - 100)",
+            title=dict(text="Score (0 - 100)", font=dict(color="#D1D5DB")),
             range=[0, 105],
             gridcolor="rgba(255, 255, 255, 0.08)",
             tickfont=dict(color="#9CA3AF"),
-            titlefont=dict(color="#D1D5DB"),
         ),
         xaxis=dict(
             tickfont=dict(color="#E5E7EB", size=12),
@@ -211,13 +211,10 @@ def create_scatter_plot(df: pd.DataFrame) -> go.Figure:
         df_plot,
         x="adherence_score",
         y="realism_score",
-        color="hallucination_score",
-        color_continuous_scale="Viridis",
-        hover_data=["short_prompt", "final_score", "hallucination_score"],
+        hover_data=["short_prompt", "final_score"],
         labels={
             "adherence_score": "Prompt Adherence Score",
             "realism_score": "Visual Realism Score",
-            "hallucination_score": "Hallucination Freedom",
         },
     )
 
@@ -238,37 +235,33 @@ def create_scatter_plot(df: pd.DataFrame) -> go.Figure:
             range=[0, 105],
             gridcolor="rgba(255, 255, 255, 0.08)",
             tickfont=dict(color="#9CA3AF"),
-            titlefont=dict(color="#D1D5DB"),
+            title=dict(font=dict(color="#D1D5DB")),
         ),
         yaxis=dict(
             range=[0, 105],
             gridcolor="rgba(255, 255, 255, 0.08)",
             tickfont=dict(color="#9CA3AF"),
-            titlefont=dict(color="#D1D5DB"),
+            title=dict(font=dict(color="#D1D5DB")),
         ),
         margin=dict(l=30, r=20, t=45, b=30),
         height=340,
-        coloraxis_colorbar=dict(
-            title=dict(text="Hallucination<br>Score", font=dict(size=11, color="#D1D5DB")),
-            tickfont=dict(color="#9CA3AF", size=10),
-            thickness=12,
-        ),
     )
     return fig
 
 
 def create_penalty_breakdown_chart(df: pd.DataFrame) -> go.Figure:
     """Aggregates and visualizes the breakdown of hallucination penalties across the dataset."""
-    missing_count = sum(df["missing"].apply(lambda m: len(m.split(", ")) if m and m != "None" else 0)) if "missing" in df else 0
+    unverified_col = "unverified" if "unverified" in df else "missing"
+    missing_count = sum(df[unverified_col].apply(lambda m: len(m.split(", ")) if isinstance(m, str) and m and m != "None" else 0)) if unverified_col in df else 0
     extra_count = sum(df["extra"].apply(lambda e: len(e.split(", ")) if e and e != "None" else 0)) if "extra" in df else 0
     color_mismatch = int(df["color_mismatches"].sum()) if "color_mismatches" in df else 0
     anatomy_anomalies = int((df["anatomy_anomaly_score"] > 0).sum()) if "anatomy_anomaly_score" in df else 0
 
     categories = [
-        "Missing Prompt Objects",
-        "Extra Hallucinated Objects",
-        "Color / Attribute Mismatches",
-        "Anatomical Distortions",
+        "Unverified Prompt Objects",
+        "Additional Caption Details",
+        "Possible Color Differences",
+        "Structural Review Signals",
     ]
     counts = [missing_count, extra_count, color_mismatch, anatomy_anomalies]
     colors = ["#EF4444", "#F59E0B", "#3B82F6", "#8B5CF6"]
@@ -287,16 +280,15 @@ def create_penalty_breakdown_chart(df: pd.DataFrame) -> go.Figure:
 
     fig.update_layout(
         title={
-            "text": "<b>Hallucination Incident Breakdown</b>",
+            "text": "<b>Evaluation Observations</b>",
             "font": {"size": 16, "color": "#F3F4F6"},
         },
         paper_bgcolor=BG_TRANSPARENT,
         plot_bgcolor=BG_TRANSPARENT,
         xaxis=dict(
-            title="Total Incidents Detected",
+            title=dict(text="Total Incidents Detected", font=dict(color="#D1D5DB")),
             gridcolor="rgba(255, 255, 255, 0.08)",
             tickfont=dict(color="#9CA3AF"),
-            titlefont=dict(color="#D1D5DB"),
         ),
         yaxis=dict(
             autorange="reversed",

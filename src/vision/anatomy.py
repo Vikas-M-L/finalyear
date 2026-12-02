@@ -42,8 +42,7 @@ def detect_human_anomalies(
     image_input: Union[str, Image.Image, np.ndarray]
 ) -> Dict[str, Any]:
     """
-    Detects human anatomical hallucinations (extra fingers, unnatural limb angles, face anomalies)
-    using MediaPipe.
+    Reports MediaPipe landmark observations without diagnosing anatomical errors.
     """
     cfg = load_config()
     penalties_cfg = cfg.get("evaluation", {}).get("anatomy", {}).get("penalties", {})
@@ -60,6 +59,11 @@ def detect_human_anomalies(
         "anomaly_score": 0.0,
         "details": [],
         "mediapipe_available": True,
+        "anatomy_scoring_supported": False,
+        "detected_objects": [],
+        "hand_count": 0,
+        "face_count": 0,
+        "pose_detected": False,
     }
 
     # Load image
@@ -88,18 +92,9 @@ def detect_human_anomalies(
     try:
         hand_result = hands.process(img_rgb)
         if hand_result.multi_hand_landmarks:
-            for idx, hand_lms in enumerate(hand_result.multi_hand_landmarks):
-                num_fingers = _count_fingers(hand_lms)
-                if num_fingers > 5:
-                    result["extra_fingers"] = True
-                    result["details"].append(
-                        f"Hand #{idx+1}: {num_fingers} fingers detected (>5)"
-                    )
-                elif num_fingers < 4:
-                    result["missing_fingers"] = True
-                    result["details"].append(
-                        f"Hand #{idx+1}: {num_fingers} fingers detected (<4)"
-                    )
+            result["hand_count"] = len(hand_result.multi_hand_landmarks)
+            result["detected_objects"].append("hand")
+            result["details"].append(f"Hands detected: {result['hand_count']} (landmark evidence)")
     except Exception as e:
         print(f"Hand detection error: {e}")
 
@@ -107,27 +102,23 @@ def detect_human_anomalies(
     try:
         pose_result = pose.process(img_rgb)
         if pose_result.pose_landmarks:
+            result["pose_detected"] = True
+            result["detected_objects"].append("person")
             lm = pose_result.pose_landmarks.landmark
             try:
                 # Left elbow angle (shoulder: 11, elbow: 13, wrist: 15)
                 l_elbow_angle = _calculate_angle(
                     [lm[11].x, lm[11].y], [lm[13].x, lm[13].y], [lm[15].x, lm[15].y]
                 )
-                if l_elbow_angle > 195 or l_elbow_angle < 10:
-                    result["extra_limbs"] = True
-                    result["details"].append(
-                        f"Unnatural left elbow angle: {l_elbow_angle:.1f}°"
-                    )
+                if all(getattr(lm[i], "visibility", 0.0) >= 0.5 for i in (11, 13, 15)):
+                    result["details"].append(f"Left elbow projection: {l_elbow_angle:.1f}° (2D observation)")
 
                 # Right elbow angle (shoulder: 12, elbow: 14, wrist: 16)
                 r_elbow_angle = _calculate_angle(
                     [lm[12].x, lm[12].y], [lm[14].x, lm[14].y], [lm[16].x, lm[16].y]
                 )
-                if r_elbow_angle > 195 or r_elbow_angle < 10:
-                    result["extra_limbs"] = True
-                    result["details"].append(
-                        f"Unnatural right elbow angle: {r_elbow_angle:.1f}°"
-                    )
+                if all(getattr(lm[i], "visibility", 0.0) >= 0.5 for i in (12, 14, 16)):
+                    result["details"].append(f"Right elbow projection: {r_elbow_angle:.1f}° (2D observation)")
             except Exception:
                 pass
     except Exception as e:
@@ -138,9 +129,11 @@ def detect_human_anomalies(
         face_result = face_mesh.process(img_rgb)
         if face_result.multi_face_landmarks:
             num_faces = len(face_result.multi_face_landmarks)
-            if num_faces > 2:
-                result["face_anomaly"] = True
-                result["details"].append(f"Excessive faces detected: {num_faces}")
+            result["face_count"] = num_faces
+            result["detected_objects"].extend(["face", "person"])
+            # Multiple faces are valid for group images; no expected face count
+            # is supplied to this detector, so count alone is not an anomaly.
+            result["details"].append(f"Faces detected: {num_faces}")
     except Exception as e:
         print(f"Face mesh detection error: {e}")
 
@@ -156,4 +149,5 @@ def detect_human_anomalies(
         score += face_anomaly_pen
 
     result["anomaly_score"] = min(1.0, score)
+    result["detected_objects"] = sorted(set(result["detected_objects"]))
     return result

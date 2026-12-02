@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hall_v3"
 version = "3.0.0"
-description = "Automated Evaluation of Synthetically Generated Images for Realism and Prompt Adherence (SRIB-PRISM CITB_25TS14)"
+description = "Automated Evaluation of Synthetically Generated Images for Realism and Prompt Adherence"
 authors = [{ name = "Research Team" }]
 readme = "README.md"
 requires-python = ">=3.9"
@@ -15,14 +15,16 @@ dependencies = [
     "transformers>=4.30.0",
     "open_clip_torch>=2.20.0",
     "pillow>=9.5.0",
-    "opencv-python>=4.8.0",
-    "mediapipe>=0.10.9",
+    "opencv-contrib-python>=4.8.0,<4.12",
+    "mediapipe==0.10.21",
+    "protobuf>=4.25.3,<5",
     "spacy>=3.5.0",
-    "numpy>=1.24.0",
+    "numpy>=1.24.0,<2",
     "scipy>=1.10.0",
     "pandas>=2.0.0",
     "scikit-learn>=1.2.0",
     "streamlit>=1.24.0",
+    "plotly>=5.0.0",
     "pyyaml>=6.0",
 ]
 

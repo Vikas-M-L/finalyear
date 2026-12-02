@@ -1,6 +1,7 @@
 # Configuration for Image Hallucination & Prompt Adherence Evaluation System (v3)
 
 models:
+  allow_downloads: false  # Download models during setup, not during image evaluation.
   blip_model_name: "Salesforce/blip-image-captioning-base"
   clip_model_name: "ViT-B-32"
   clip_pretrained: "openai"
@@ -49,4 +50,5 @@ paths:
     - "D:/hall_v3/data"
   output_clean_dir: "outputs/clean_images"
   output_hallucinated_dir: "outputs/hallucinated_images"
+  output_review_dir: "outputs/review_images"
   output_reports_dir: "outputs/reports"
