@@ -82,7 +82,7 @@ ax.set(
     xlabel="Assumed prevalence of caption edits (%)",
     ylabel="Expected alert precision (%)",
 )
-ax.legend(fontsize=6.7, frameon=False, loc="upper left")
+ax.legend(fontsize=6.7, frameon=False, loc="lower right")
 ax.grid(axis="y", alpha=0.18)
 save(fig, "prevalence")
 
