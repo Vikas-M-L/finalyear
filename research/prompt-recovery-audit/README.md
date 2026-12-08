@@ -44,3 +44,27 @@ python "$audit/figures.py" --out audit-work/followup
 - **Human adjudication.** `score_labels.py` joins two independently exported label files from the earlier blinded kit. Run `python research/prompt-recovery-audit/score_labels.py --help` for the inputs. Human labels are collected separately.
 
 The label source is the [official SugarCrepe release](https://github.com/RAIVNLab/sugar-crepe/tree/0047054b243992f0fad63d6f64f7544862daf846). The public repository supplies code and instructions. Obtain datasets and model weights from their respective providers.
+
+## Caption verification and review costs
+
+The revised study pools the original and fresh test cohorts for the three-encoder comparison (480 images). It retains the 120-image development and 360-image fresh split for Table IV, shortcut controls, BLIP ITM, and operating costs. For a quick reproduction, extract the revised score archive and run these commands from its root. No model download is needed for this route.
+
+```powershell
+python code/review_analysis.py --pilot pilot --followup followup --out review
+python code/review_figures.py --followup followup --out review
+```
+
+To generate all new scores from images, first complete the original pilot and follow-up commands above. In the project environment, run the following from the repository root. The photo downloader requires the Python package `requests`. The BLIP match scorer uses the COCO retrieval checkpoint, which is separate from the dashboard caption generator.
+
+```powershell
+$audit = 'research/prompt-recovery-audit'
+$cocoImages = 'D:/datasets/coco/val2017'
+$env:HF_DEACTIVATE_ASYNC_LOAD = '1'
+python "$audit/photo_pairs.py" audit-work/photos
+hf download Salesforce/blip-itm-base-coco --revision bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c --local-dir audit-work/itm --include "*.json" "*.txt" "pytorch_model.bin"
+python "$audit/controls.py" --followup audit-work/followup --pilot audit-work/pilot --coco $cocoImages --photos audit-work/photos --out audit-work/review --itm audit-work/itm --models B32 SigLIP ITM
+python "$audit/review_analysis.py" --pilot audit-work/pilot --followup audit-work/followup --out audit-work/review
+python "$audit/review_figures.py" --followup audit-work/followup --out audit-work/review
+```
+
+The original authors' [What'sUp photo release](https://huggingface.co/datasets/amitakamath2/whatsup_vlms/tree/373b38706ec0f20a2506f61d6e7cae92aa89da31) supplies 48 selected object pairs with independent left and right photographs. The control matrices preserve image identifiers and both caption embeddings for exact image reassignments. The twelve generic bank captions appear in `controls.py`. Photo score files include source paths, content hashes, captions and direction. The native SigLIP cosine cutoff is derived from its learned logit scale and bias at a sigmoid threshold of 0.5. The precision curve assumes class-conditional test rates transfer at the chosen deployment prevalence. Source-family recovery is reported separately in Supplement S1.

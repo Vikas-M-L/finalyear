@@ -9,3 +9,4 @@ Pillow==12.2.0
 huggingface-hub==1.9.2
 matplotlib==3.10.8
 PyYAML==6.0.3
+requests==2.34.2
