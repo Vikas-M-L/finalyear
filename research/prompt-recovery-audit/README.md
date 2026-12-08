@@ -21,6 +21,7 @@ Run from the repository root in a Python environment with the project's dependen
 PowerShell example. Set `$cocoImages` to your extracted validation directory. The first command that contacts the network retrieves three public label files, verifies their pinned hashes and saves them locally.
 
 ```powershell
+$env:HF_DEACTIVATE_ASYNC_LOAD = '1'
 $audit = 'research/prompt-recovery-audit'
 $cocoImages = 'D:/datasets/coco/val2017'
 python "$audit/get_labels.py" audit-work/labels
@@ -29,6 +30,7 @@ python "$audit/pilot.py" --src audit-work/labels --coco $cocoImages --out audit-
 python "$audit/experiment.py" --previous audit-work/pilot --labels audit-work/labels --coco $cocoImages --out audit-work/followup
 python "$audit/analysis.py" --previous audit-work/pilot --out audit-work/followup --manifest data/dataset.csv
 python "$audit/plot.py" --out audit-work/followup --figure audit-work/roc.png
+python "$audit/figures.py" --out audit-work/followup
 ```
 
 `pilot.py` and `experiment.py` accept `--models B32 L14 SigLIP`. Score all three before running the full analysis. Use `--single` with `plot.py` for the B/32 manuscript panel. To repeat statistics and figures from the accompanying score archive, start at `analysis.py` and pass its extracted `pilot` and `followup` directories.
