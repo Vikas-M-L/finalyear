@@ -105,7 +105,7 @@ ax.set(
     xlim=(0, 360),
 )
 ax.invert_yaxis()
-ax.legend(loc="lower right", fontsize=6.4, frameon=False)
+ax.legend(loc="upper right", fontsize=6.4, frameon=False)
 save(fig, "queue")
 
 fig, ax = plt.subplots(figsize=(3.25, 2.05), layout="constrained")
