@@ -68,3 +68,24 @@ python "$audit/review_figures.py" --followup audit-work/followup --out audit-wor
 ```
 
 The original authors' [What'sUp photo release](https://huggingface.co/datasets/amitakamath2/whatsup_vlms/tree/373b38706ec0f20a2506f61d6e7cae92aa89da31) supplies 48 selected object pairs with independent left and right photographs. The control matrices preserve image identifiers and both caption embeddings for exact image reassignments. The twelve generic bank captions appear in `controls.py`. Photo score files include source paths, content hashes, captions and direction. The native SigLIP cosine cutoff is derived from its learned logit scale and bias at a sigmoid threshold of 0.5. The precision curve assumes class-conditional test rates transfer at the chosen deployment prevalence. Source-family recovery is reported separately in Supplement S1.
+
+## Replicate the training-overlap and matched-cost audit
+
+From the extracted operating-audit archive, the following commands rebuild the estimates, complete numeric ROC traces and external figure using saved scores and image membership.
+
+```powershell
+python code/operating_audit.py --followup followup --review review --out operating
+python code/operating_figure.py --out operating
+```
+
+To reproduce from photographs after preparing the models and earlier scores above, run these commands from the project root. The external test includes the original 96 horizontal photographs and 48 additional on/under photographs, with reversed-subject wording and focal-object substitutions on existing photographs.
+
+```powershell
+python "$audit/external_photos.py" audit-work/photos audit-work/operating/probes.json
+python "$audit/external_scores.py" --pilot audit-work/pilot --review audit-work/review --photos audit-work/photos --itm audit-work/itm --out audit-work/operating
+curl.exe -fL https://storage.googleapis.com/sfr-vision-language-research/datasets/coco_karpathy_train.json -o audit-work/coco_karpathy_train.json
+python "$audit/operating_audit.py" --followup audit-work/followup --review audit-work/review --out audit-work/operating --manifest audit-work/coco_karpathy_train.json
+python "$audit/operating_figure.py" --out audit-work/operating
+```
+
+The SHA-256 of Salesforce’s training annotation file used in the paper was `462663b401a451f9d1f8b9d0c7fc7dffc387b5392a8d2b5e5d5e5393e4893bfb`. The [published BLIP data loader](https://github.com/salesforce/BLIP/blob/main/data/coco_karpathy_dataset.py) identifies its source. Image ID and normalized caption membership refer specifically to the retrieval fine-tuning recipe. The three matched false-alert counts use the empirical test ROC for comparison; deployment rules use thresholds frozen on development data or supplied by the model.
