@@ -1,0 +1,44 @@
+# Caption alert audit
+
+This directory reproduces the study of paired caption preference and single-caption alerts in SynthetixAI. It uses three frozen image–text checkpoints, the official SugarCrepe object/attribute/relation replacement labels, and the project's DiffusionDB manifest. The main evaluation holds out 360 **new** images (120 per edit type) from all 240 development and test images used in the pilot. Each benchmark image has one supported and one edited caption.
+
+## Inputs and setup
+
+Run from the repository root in a Python environment with the project's dependencies. Set up the environment as described in the main README. Additional packages used by these scripts include scikit-learn, SciPy and Matplotlib. See `environment.txt` for versions from the scoring environment. A CPU run can take considerable time, particularly for CLIP L/14.
+
+1. Put the 5,000 [COCO 2017 validation images](https://cocodataset.org/#download) in one directory, with the original filenames.
+2. Make the generated image paths in `data/dataset.csv` available through the project's path resolver. The dataset preparation script `scripts/prepare_dataset.py` documents the upstream DiffusionDB subset. Keep the manifest order fixed. Compare retained image hashes with the score archive if reproducing the exact original inputs.
+3. Cache each model revision in the table below. For example, with the Hugging Face CLI installed, use `hf download openai/clip-vit-base-patch32 --revision 3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268`. Use the equivalent command for the other two checkpoints. The scoring scripts load local weights.
+
+| Model | Checkpoint revision |
+| --- | --- |
+| openai/clip-vit-base-patch32 | 3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268 |
+| openai/clip-vit-large-patch14 | 32bd64288804d66eefd0ccbe215aa642df71cc41 |
+| google/siglip-base-patch16-224 | 7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed |
+
+## Reproduce from images
+
+PowerShell example. Set `$cocoImages` to your extracted validation directory. The first command that contacts the network retrieves three public label files, verifies their pinned hashes and saves them locally.
+
+```powershell
+$audit = 'research/prompt-recovery-audit'
+$cocoImages = 'D:/datasets/coco/val2017'
+python "$audit/get_labels.py" audit-work/labels
+python "$audit/group_audit.py" --out audit-work/all-generated
+python "$audit/pilot.py" --src audit-work/labels --coco $cocoImages --out audit-work/pilot
+python "$audit/experiment.py" --previous audit-work/pilot --labels audit-work/labels --coco $cocoImages --out audit-work/followup
+python "$audit/analysis.py" --previous audit-work/pilot --out audit-work/followup --manifest data/dataset.csv
+python "$audit/plot.py" --out audit-work/followup --figure audit-work/roc.png
+```
+
+`pilot.py` and `experiment.py` accept `--models B32 L14 SigLIP`. Score all three before running the full analysis. Use `--single` with `plot.py` for the B/32 manuscript panel. To repeat statistics and figures from the accompanying score archive, start at `analysis.py` and pass its extracted `pilot` and `followup` directories.
+
+## What the outputs measure
+
+- **Source prompts.** The all-image B/32 result averages generations within normalized prompts. The matched encoder comparison selects the first image per prompt. `generated.csv` records these rows, lexical competitors, family identifiers and scores. A lower source score indicates a retrieval loss. Whether another prompt describes the image requires a separate annotation.
+- **Fresh benchmark.** Each `*_scores.csv` identifies the original benchmark item, edit type, unique image, split, both captions and both cosine scores. Development images supply calibration only. The full test analysis resamples complete image pairs within edit category. McNemar comparisons use discordant images. An individual image supplies two caption labels but one paired-preference decision.
+- **Alerts.** A caption is flagged below its cutoff. ROC AUC uses negative similarity as the alert score, with edited captions as the positive class. Raw score and embedding-centred variants use the same cases. Centering estimates reference vectors from development images and supported development captions; a development row omits itself. The exploratory equal-weight ensemble standardizes each raw cosine on the pooled development captions and averages the three standardized scores. Its low-alert setting targets a 10% observed false-alert budget on supported development captions. Thresholds are stored at full precision in the JSON.
+- **Spatial wording.** `*_spatial.csv` contains 36 reciprocal configurations, two views and three descriptions per view. The 12 original configurations use the same pixels across phrasings. The 24 additional configurations vary object sizes, spacing, height and shape ordering. A configuration is solved only when both directions are correct.
+- **Human adjudication.** `score_labels.py` joins two independently exported label files from the earlier blinded kit. Run `python research/prompt-recovery-audit/score_labels.py --help` for the inputs. Human labels are collected separately.
+
+The label source is the [official SugarCrepe release](https://github.com/RAIVNLab/sugar-crepe/tree/0047054b243992f0fad63d6f64f7544862daf846). The public repository supplies code and instructions. Obtain datasets and model weights from their respective providers.
